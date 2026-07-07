@@ -4556,3 +4556,9 @@
   description:
     - "Add high concurrency configs"
   pr-link: https://github.com/SemiAnalysisAI/InferenceX/pull/1994
+
+- config-keys:
+    - minimaxm3-fp4-mi355x-vllm-disagg-agentic
+  description:
+    - "Add MiniMax-M3 MXFP4 MI355X vLLM PD-disaggregated agentic-coding benchmark (1P1D TP8 + 2P1D DEP), mirroring the DSv4 sglang-disagg agentic recipe"
+  pr-link: https://github.com/SemiAnalysisAI/InferenceX/pull/XXX
