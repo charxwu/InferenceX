@@ -66,6 +66,20 @@ clear_kv_caches() {
     local -a urls
     IFS=',' read -r -a urls <<< "$urls_csv"
     local url start ok resp code
+
+    if [[ "$ENGINE" == "vllm-disagg" || "$ENGINE" == "vllm" ]]; then
+        for url in "${urls[@]}"; do
+            [[ -n "$url" ]] || continue
+            code=$(curl -s -m 60 -o /dev/null -w '%{http_code}' -X POST "${url}/reset_prefix_cache" 2>/dev/null || echo 000)
+            if [[ "$code" == 200 ]]; then
+                echo "[clear_caches] ${url}: prefix cache reset"
+            else
+                echo "[clear_caches] WARN ${url}: reset_prefix_cache http=${code}" >&2
+            fi
+        done
+        return 0
+    fi
+
     for url in "${urls[@]}"; do
         [[ -n "$url" ]] || continue
         # L1 + L2: drain-retry until flushed (no-op while requests in flight).

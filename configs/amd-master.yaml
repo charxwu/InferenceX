@@ -3092,3 +3092,38 @@ dsv4-fp4-mi355x-sglang-disagg-agentic-hicache:
           additional-settings:
           - "DECODE_NODES=1"
           - "DECODE_MTP_SIZE=0"
+
+# MiniMax-M3 MXFP4 MI355X vLLM disaggregated agentic trace replay.
+# Mirrors the fixed-seq 1P TP4 + 1D TP4 topology; kv-offloading none-only
+# until a vLLM disagg DRAM offload path exists on AMD.
+minimaxm3-fp4-mi355x-vllm-disagg-agentic:
+  image: rocm/vllm-dev:vllm-0.23.1-rocm723-mi35x-mori-0625
+  model: amd/MiniMax-M3-MXFP4
+  model-prefix: minimaxm3
+  runner: cluster:mi355x-amds
+  precision: fp4
+  framework: vllm-disagg
+  multinode: true
+  disagg: true
+  scenarios:
+    agentic-coding:
+    - search-space:
+      # Initial dev sweep: dense sampling through the expected TP4 KV cliff.
+      # Expand once smoke (conc 1) is green on cluster.
+      - spec-decoding: "none"
+        kv-offloading: none
+        conc-list: [ 1, 2, 4, 8, 16 ]
+        prefill:
+          num-worker: 1
+          tp: 4
+          ep: 1
+          dp-attn: false
+          additional-settings:
+          - "PREFILL_NODES=1"
+        decode:
+          num-worker: 1
+          tp: 4
+          ep: 1
+          dp-attn: false
+          additional-settings:
+          - "DECODE_NODES=1"

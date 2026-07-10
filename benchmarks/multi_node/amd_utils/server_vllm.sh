@@ -184,6 +184,29 @@ fi
 echo "PREFILL_SERVER_CONFIG (after TP/EP/DP): $PREFILL_SERVER_CONFIG"
 echo "DECODE_SERVER_CONFIG (after TP/EP/DP): $DECODE_SERVER_CONFIG"
 
+apply_max_model_len() {
+    local cfg="$1"
+    if [[ -n "${MAX_MODEL_LEN:-}" && "${MAX_MODEL_LEN}" != "0" ]]; then
+        if echo "$cfg" | grep -q -- '--max-model-len'; then
+            echo "$cfg" | sed -E "s/--max-model-len[[:space:]]+[0-9]+/--max-model-len ${MAX_MODEL_LEN}/g"
+        else
+            echo "$cfg --max-model-len ${MAX_MODEL_LEN}"
+        fi
+    else
+        echo "$cfg"
+    fi
+}
+
+# Agentic trace replay needs prefix caching and an explicit context window.
+if [[ "${IS_AGENTIC:-0}" == "1" || "${IS_AGENTIC:-}" == "true" ]]; then
+    PREFILL_SERVER_CONFIG="${PREFILL_SERVER_CONFIG//--no-enable-prefix-caching/--enable-prefix-caching}"
+    DECODE_SERVER_CONFIG="${DECODE_SERVER_CONFIG//--no-enable-prefix-caching/--enable-prefix-caching}"
+    PREFILL_SERVER_CONFIG="$(apply_max_model_len "$PREFILL_SERVER_CONFIG")"
+    DECODE_SERVER_CONFIG="$(apply_max_model_len "$DECODE_SERVER_CONFIG")"
+    echo "PREFILL_SERVER_CONFIG (agentic): $PREFILL_SERVER_CONFIG"
+    echo "DECODE_SERVER_CONFIG (agentic): $DECODE_SERVER_CONFIG"
+fi
+
 # =============================================================================
 # Container Synchronization
 # =============================================================================
@@ -216,6 +239,23 @@ done
 
 echo "Prefill node IPs: ${PREFILL_ARGS}"
 echo "Decode  node IPs: ${DECODE_ARGS}"
+
+# Per-worker Prometheus /metrics and cache-flush base URLs for agentic replay.
+# vLLM workers listen on SERVER_PORT; the vllm-router on ROUTER_PORT does not
+# expose Prometheus or fan out cache resets.
+SERVER_METRICS_URLS=()
+SERVER_FLUSH_URLS=()
+for ((i=0; i<xP && i<${#IP_ARRAY[@]}; i++)); do
+    SERVER_METRICS_URLS+=("http://${IP_ARRAY[$i]}:${SERVER_PORT}/metrics")
+    SERVER_FLUSH_URLS+=("http://${IP_ARRAY[$i]}:${SERVER_PORT}")
+done
+for ((i=0; i<yD; i++)); do
+    idx=$((xP + i))
+    if (( idx < ${#IP_ARRAY[@]} )); then
+        SERVER_METRICS_URLS+=("http://${IP_ARRAY[$idx]}:${SERVER_PORT}/metrics")
+        SERVER_FLUSH_URLS+=("http://${IP_ARRAY[$idx]}:${SERVER_PORT}")
+    fi
+done
 
 # MoRI-IO proxy ZMQ registration port (must match vllm-router --vllm-discovery-address)
 PROXY_PING_PORT="${PROXY_PING_PORT:-36367}"
@@ -305,10 +345,31 @@ if [ "$NODE_RANK" -eq 0 ]; then
     cd $WS_PATH
 
     export ROUTER_PORT=$ROUTER_PORT
-    BENCH_CMD="bash $WS_PATH/bench.sh ${xP} ${yD} $((PREFILL_TP_SIZE*xP)) $((DECODE_TP_SIZE*yD)) \
-        $MODEL_DIR $MODEL_NAME /run_logs/slurm_job-${SLURM_JOB_ID} ${BENCH_INPUT_LEN} \
-        ${BENCH_OUTPUT_LEN} \"${BENCH_MAX_CONCURRENCY}\" ${BENCH_REQUEST_RATE} \
-        ${BENCH_RANDOM_RANGE_RATIO} ${BENCH_NUM_PROMPTS_MULTIPLIER}"
+
+    # IS_AGENTIC=1/true  → agentic trace replay (trace_replay.sh)
+    # IS_AGENTIC unset/0 → fixed-seq-len throughput benchmark (bench.sh)
+    if [[ "${IS_AGENTIC:-0}" == "1" || "${IS_AGENTIC:-}" == "true" ]]; then
+        if [[ "${ENABLE_METRICS:-0}" == "1" && "${#SERVER_METRICS_URLS[@]}" -gt 0 ]]; then
+            AIPERF_SERVER_METRICS_URLS=$(IFS=,; echo "${SERVER_METRICS_URLS[*]}")
+            export AIPERF_SERVER_METRICS_URLS
+            echo "AIPERF_SERVER_METRICS_URLS=${AIPERF_SERVER_METRICS_URLS}"
+        fi
+        if [[ "${#SERVER_FLUSH_URLS[@]}" -gt 0 ]]; then
+            SERVER_FLUSH_URLS_CSV=$(IFS=,; echo "${SERVER_FLUSH_URLS[*]}")
+            export SERVER_FLUSH_URLS_CSV
+            echo "SERVER_FLUSH_URLS_CSV=${SERVER_FLUSH_URLS_CSV}"
+        fi
+        export ENGINE="${FRAMEWORK:-vllm-disagg}"
+        BENCH_CMD="bash $WS_PATH/trace_replay.sh \
+            $MODEL_DIR $MODEL_NAME $BENCH_MAX_CONCURRENCY /run_logs/slurm_job-${SLURM_JOB_ID}"
+        echo "Benchmark runner: trace_replay.sh (agentic, KV_OFFLOADING=${KV_OFFLOADING:-none}, CONC=${BENCH_MAX_CONCURRENCY})"
+    else
+        BENCH_CMD="bash $WS_PATH/bench.sh ${xP} ${yD} $((PREFILL_TP_SIZE*xP)) $((DECODE_TP_SIZE*yD)) \
+            $MODEL_DIR $MODEL_NAME /run_logs/slurm_job-${SLURM_JOB_ID} ${BENCH_INPUT_LEN} \
+            ${BENCH_OUTPUT_LEN} \"${BENCH_MAX_CONCURRENCY}\" ${BENCH_REQUEST_RATE} \
+            ${BENCH_RANDOM_RANGE_RATIO} ${BENCH_NUM_PROMPTS_MULTIPLIER}"
+        echo "Benchmark runner: bench.sh (fixed-seq-len)"
+    fi
 
     if [[ "${EVAL_ONLY:-false}" == "true" ]]; then
         echo "EVAL_ONLY mode: skipping throughput benchmark"
