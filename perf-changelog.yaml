@@ -4612,5 +4612,5 @@
 - config-keys:
     - minimaxm3-fp4-mi355x-vllm-disagg-agentic
   description:
-    - "Expand minimaxm3-fp4-mi355x-vllm-disagg-agentic search-space: mirror mi325x FP8 agentic EP/conc bands (TEP/DEP8/DEP8+DP) on 1P1D TP8 and 2P1D TP8 topologies (kv-offloading none, TP8 minimum)"
+    - "Scope minimaxm3-fp4-mi355x-vllm-disagg-agentic to 1P1D TP8 EP对照 only (TEP/DEP8/DEP8+DP, conc 8–64 step 8)"
   pr-link: https://github.com/SemiAnalysisAI/InferenceX/pull/XXX
