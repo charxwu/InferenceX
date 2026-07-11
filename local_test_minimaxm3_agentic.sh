@@ -15,33 +15,43 @@ set -euo pipefail
 #   git submodule update --init utils/aiperf
 #
 # Usage:
-#   bash local_test_minimaxm3_agentic.sh
-#   CONC=8 DURATION=300 bash local_test_minimaxm3_agentic.sh        # single conc
-#   CONC="1 2 4 8" bash local_test_minimaxm3_agentic.sh             # conc sweep (space-delimited)
-#   SLURM_REUSE_JOBID=8626 bash local_test_minimaxm3_agentic.sh     # reuse an existing allocation
-#   DRY_RUN=1 bash local_test_minimaxm3_agentic.sh                  # preview launch commands only
+#   MODEL_PATH=/it-share/charwu bash local_test_minimaxm3_agentic.sh
+#   MODEL_PATH=/it-share/charwu CONC=8 DURATION=300 bash local_test_minimaxm3_agentic.sh
+#   MODEL_PATH=/it-share/charwu CONC="1 2 4 8" bash local_test_minimaxm3_agentic.sh
+#   MODEL_PATH=/it-share/charwu SLURM_REUSE_JOBID=8626 bash local_test_minimaxm3_agentic.sh
+#   MODEL_PATH=/it-share/charwu DRY_RUN=1 bash local_test_minimaxm3_agentic.sh
 
 # Repo root: the recipe cd's into "$GITHUB_WORKSPACE/benchmarks/multi_node/amd_utils".
 export GITHUB_WORKSPACE="${GITHUB_WORKSPACE:-$(cd "$(dirname "$0")" && pwd)}"
 
-# ── Cluster / SLURM (matches runners/launch_mi355x-amds.sh multinode path) ──
+# ── Cluster / SLURM ──
+# If you are already inside an salloc/sbatch shell, reuse that allocation
+# automatically (avoids a fresh sbatch and wrong-partition errors).
 export SLURM_ACCOUNT="${SLURM_ACCOUNT:-${USER}}"
-export SLURM_PARTITION="${SLURM_PARTITION:-compute}"
+# Fresh sbatch only: set the partition your cluster actually has (sinfo).
+# amd-tw-mi355 login nodes often use amd-aim, not compute.
+export SLURM_PARTITION="${SLURM_PARTITION:-amd-aim}"
 export TIME_LIMIT="${TIME_LIMIT:-08:00:00}"
-# Reuse an existing allocation (skips sbatch) when set; leave empty to sbatch fresh.
-# NOTE: there is no sane hardcoded default here — job IDs from past allocations
-# go stale immediately. Pass SLURM_REUSE_JOBID=<jobid> explicitly when reusing.
-export SLURM_REUSE_JOBID="${SLURM_REUSE_JOBID:-}"
+# Reuse an existing allocation (skips sbatch) when set. Defaults to the
+# current SLURM_JOB_ID when already inside salloc/sbatch.
+export SLURM_REUSE_JOBID="${SLURM_REUSE_JOBID:-${SLURM_JOB_ID:-}}"
 
 # ── Model (amd-master.yaml minimaxm3-fp4-mi355x-vllm-disagg-agentic) ──
-# MODEL_PATH is the host dir searched by job.slurm for models_vllm.yaml hf_dir
-# (models--amd--MiniMax-M3-MXFP4) or MODEL_NAME. CI multinode uses /it-share/data.
-export MODEL_PATH="${MODEL_PATH:-/it-share/data}"
+# MODEL_PATH: host dir searched by job.slurm for models--amd--MiniMax-M3-MXFP4
+# (user-specific; pass at runtime — not defaulted here).
+if [[ -z "${MODEL_PATH:-}" ]]; then
+    echo "Error: MODEL_PATH is required (parent dir of models--amd--MiniMax-M3-MXFP4)" >&2
+    echo "Example: MODEL_PATH=/it-share/charwu bash $0" >&2
+    exit 1
+fi
+export MODEL_PATH
 export MODEL_NAME="${MODEL_NAME:-MiniMax-M3-MXFP4}"
 export MODEL_PREFIX="${MODEL_PREFIX:-minimaxm3}"
 
 # ── Container ──
 export IMAGE="${IMAGE:-rocm/vllm-dev:vllm-0.23.1-rocm723-mi35x-mori-0625}"
+# vllm-router dated nightlies are GC'd quickly on Docker Hub; override if pull fails.
+export VLLM_ROUTER_IMAGE="${VLLM_ROUTER_IMAGE:-vllm/vllm-router:nightly}"
 
 # ── Framework / precision ──
 export FRAMEWORK="${FRAMEWORK:-vllm-disagg}"
