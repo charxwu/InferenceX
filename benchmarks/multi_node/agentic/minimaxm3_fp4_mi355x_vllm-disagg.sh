@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # Agentic trace-replay recipe for a disaggregated vLLM server on MI355X
-# (MiniMax-M3 MXFP4, 1P1D TP4). CI-style sibling of
+# (MiniMax-M3 MXFP4, 1P1D TP8). CI-style sibling of
 # minimaxm3_fp4_mi355x_vllm-disagg.sh: driven by workflow env vars and
 # submits a SLURM job via submit.sh.
 

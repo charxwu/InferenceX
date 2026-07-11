@@ -1,47 +1,80 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Local test: agentic trace replay benchmark against a disaggregated vLLM
-# server on MI355X (MiniMax-M3 MXFP4, 1P1D TP4).
+# Local test: agentic trace replay against disaggregated vLLM on MI355X
+# (MiniMax-M3 MXFP4). Drives benchmarks/multi_node/agentic/
+# minimaxm3_fp4_mi355x_vllm-disagg.sh with env vars matching
+# configs/amd-master.yaml minimaxm3-fp4-mi355x-vllm-disagg-agentic.
 #
-# Drives the CI-style recipe
-#   benchmarks/multi_node/agentic/minimaxm3_fp4_mi355x_vllm-disagg.sh
-# by exporting the env vars that recipe's check_env_vars requires.
-# The recipe cd's into amd_utils and calls submit.sh.
-#
-# Run from the MI355X SLURM login node (must have sbatch/squeue access).
+# Run from the MI355X SLURM login node (or inside an salloc with enough nodes).
 #
 # Prerequisites:
 #   git submodule update --init utils/aiperf
 #
 # Usage:
 #   MODEL_PATH=/it-share/charwu bash local_test_minimaxm3_agentic.sh
-#   MODEL_PATH=/it-share/charwu CONC=8 DURATION=300 bash local_test_minimaxm3_agentic.sh
-#   MODEL_PATH=/it-share/charwu CONC="1 2 4 8" bash local_test_minimaxm3_agentic.sh
-#   MODEL_PATH=/it-share/charwu SLURM_REUSE_JOBID=8626 bash local_test_minimaxm3_agentic.sh
-#   MODEL_PATH=/it-share/charwu DRY_RUN=1 bash local_test_minimaxm3_agentic.sh
+#   MODEL_PATH=/it-share/charwu TOPOLOGY=dep8 bash local_test_minimaxm3_agentic.sh
+#   MODEL_PATH=/it-share/charwu TOPOLOGY=all bash local_test_minimaxm3_agentic.sh
+#   MODEL_PATH=/it-share/charwu TOPOLOGY=all SMOKE=1 bash local_test_minimaxm3_agentic.sh
+#   MODEL_PATH=/it-share/charwu TOPOLOGY=tep-dense CONC=8 bash local_test_minimaxm3_agentic.sh
+#   MODEL_PATH=/it-share/charwu SLURM_REUSE_JOBID=12103 TOPOLOGY=tep-dense bash local_test_minimaxm3_agentic.sh
+#   MODEL_PATH=/it-share/charwu DRY_RUN=1 TOPOLOGY=all bash local_test_minimaxm3_agentic.sh
+#   bash local_test_minimaxm3_agentic.sh LIST_TOPOLOGIES=1
 
-# Repo root: the recipe cd's into "$GITHUB_WORKSPACE/benchmarks/multi_node/amd_utils".
 export GITHUB_WORKSPACE="${GITHUB_WORKSPACE:-$(cd "$(dirname "$0")" && pwd)}"
+RECIPE="$GITHUB_WORKSPACE/benchmarks/multi_node/agentic/minimaxm3_fp4_mi355x_vllm-disagg.sh"
+
+# Topology names mirror amd-master.yaml search-space rows (in order).
+ALL_TOPOLOGIES=(
+    tep-dense
+    dep8-dense
+    tep
+    dep8
+    dep8-dp
+    2p-tep
+    2p-dep8
+    2p-dep8-dp
+)
+
+usage() {
+    cat <<'EOF'
+Topology presets (TOPOLOGY=...), aligned with amd-master.yaml search-space:
+
+  tep-dense    1P1D TP8 TEP      conc 1–16 dense
+  dep8-dense   1P1D TP8 DEP8     conc 1–16 dense (paired with tep-dense)
+  tep          1P1D TP8 TEP      conc 1–32
+  dep8         1P1D TP8 DEP8     conc 2–32
+  dep8-dp      1P1D TP8 DEP8+DP  conc 16–80
+  2p-tep       2P1D TP8 TEP      conc 128/256/512 (needs 3 nodes)
+  2p-dep8      2P1D TP8 DEP8     conc 128/256/512 (needs 3 nodes)
+  2p-dep8-dp   2P1D TP8 DEP8+DP  conc 128/256/512 (needs 3 nodes)
+
+  all          run every preset above in sequence
+
+Modifiers:
+  SMOKE=1       one conc per topology (1 for 1P1D, 128 for 2P1D)
+  CONC="..."    override conc list (space-separated)
+  DRY_RUN=1     print config only, do not submit
+  LIST_TOPOLOGIES=1   print topology list and exit
+EOF
+}
+
+if [[ "${LIST_TOPOLOGIES:-0}" == "1" ]]; then
+    usage
+    exit 0
+fi
 
 # ── Cluster / SLURM ──
-# If you are already inside an salloc/sbatch shell, reuse that allocation
-# automatically (avoids a fresh sbatch and wrong-partition errors).
-export SLURM_ACCOUNT="${SLURM_ACCOUNT:-${USER}}"
-# Fresh sbatch only: set the partition your cluster actually has (sinfo).
-# amd-tw-mi355 login nodes often use amd-aim, not compute.
+export SLURM_ACCOUNT="${SLURM_ACCOUNT:-${USER:-local}}"
 export SLURM_PARTITION="${SLURM_PARTITION:-amd-aim}"
 export TIME_LIMIT="${TIME_LIMIT:-08:00:00}"
-# Reuse an existing allocation (skips sbatch) when set. Defaults to the
-# current SLURM_JOB_ID when already inside salloc/sbatch.
 export SLURM_REUSE_JOBID="${SLURM_REUSE_JOBID:-${SLURM_JOB_ID:-}}"
 
-# ── Model (amd-master.yaml minimaxm3-fp4-mi355x-vllm-disagg-agentic) ──
-# MODEL_PATH: host dir searched by job.slurm for models--amd--MiniMax-M3-MXFP4
-# (user-specific; pass at runtime — not defaulted here).
+# ── Model ──
 if [[ -z "${MODEL_PATH:-}" ]]; then
     echo "Error: MODEL_PATH is required (parent dir of models--amd--MiniMax-M3-MXFP4)" >&2
-    echo "Example: MODEL_PATH=/it-share/charwu bash $0" >&2
+    echo "Example: MODEL_PATH=/it-share/charwu TOPOLOGY=all bash $0" >&2
+    usage >&2
     exit 1
 fi
 export MODEL_PATH
@@ -50,7 +83,6 @@ export MODEL_PREFIX="${MODEL_PREFIX:-minimaxm3}"
 
 # ── Container ──
 export IMAGE="${IMAGE:-rocm/vllm-dev:vllm-0.23.1-rocm723-mi35x-mori-0625}"
-# vllm-router dated nightlies are GC'd quickly on Docker Hub; override if pull fails.
 export VLLM_ROUTER_IMAGE="${VLLM_ROUTER_IMAGE:-vllm/vllm-router:nightly}"
 
 # ── Framework / precision ──
@@ -58,56 +90,157 @@ export FRAMEWORK="${FRAMEWORK:-vllm-disagg}"
 export PRECISION="${PRECISION:-fp4}"
 export DISAGG="${DISAGG:-true}"
 
-# ── Identity / result naming ──
-export RUNNER_NAME="${RUNNER_NAME:-${USER}-minimaxm3-fp4-agentic-test}"
-export RESULT_FILENAME="${RESULT_FILENAME:-${RUNNER_NAME}}"
+# ── Identity ──
+export RUNNER_NAME="${RUNNER_NAME:-${USER:-local}-minimaxm3-fp4-agentic-test}"
 
 # ── Agentic params ──
 export IS_AGENTIC=1
 export DURATION="${DURATION:-1800}"
-# MiniMax-M3 supports 1M-token context; cap replay inputs to the served window.
 export MAX_MODEL_LEN="${MAX_MODEL_LEN:-1000000}"
-# CONC is space-delimited; the recipe converts it to the 'x'-delimited CONC_LIST.
-# Default conc=1 smoke matches amd-master.yaml initial dev sweep entry.
-CONC="${CONC:-1}"
-export CONC_LIST="$CONC"
-# Placeholder seq lens for agentic trace replay (trace drives the real shapes),
-# but they must be non-empty: the recipe passes $ISL $OSL as positional args to
-# submit.sh, so empty values shift every following arg (concurrency, EP/DP, TP).
 export ISL="${ISL:-1024}"
 export OSL="${OSL:-1024}"
 export RANDOM_RANGE_RATIO="${RANDOM_RANGE_RATIO:-0.8}"
-
 export SPEC_DECODING="${SPEC_DECODING:-none}"
-
-# ── KV cache offloading ──
-# vLLM disagg on AMD has no DRAM offload path yet; agentic recipe enforces none-only.
 export KV_OFFLOADING="${KV_OFFLOADING:-none}"
-
-# ── Server metrics (vLLM /metrics for aiperf server-side scrape) ──
 export ENABLE_METRICS="${ENABLE_METRICS:-1}"
 
-# ── Topology (amd-master.yaml minimaxm3-fp4-mi355x-vllm-disagg-agentic, 1P1D TP4) ──
-# Required so process_agentic_result.py derives tp/ep/num_gpus from
-# PREFILL_TP/DECODE_TP instead of falling back to the single-node TP env var.
+# ── Multinode base (TP8 minimum) ──
 export IS_MULTINODE="${IS_MULTINODE:-true}"
-export PREFILL_NODES="${PREFILL_NODES:-1}"
-export DECODE_NODES="${DECODE_NODES:-1}"
-export PREFILL_NUM_WORKERS="${PREFILL_NUM_WORKERS:-1}"
-export DECODE_NUM_WORKERS="${DECODE_NUM_WORKERS:-1}"
-export PREFILL_TP="${PREFILL_TP:-4}"
-export DECODE_TP="${DECODE_TP:-4}"
-export PREFILL_EP="${PREFILL_EP:-1}"
-export DECODE_EP="${DECODE_EP:-1}"
-export PREFILL_DP_ATTN="${PREFILL_DP_ATTN:-false}"
-export DECODE_DP_ATTN="${DECODE_DP_ATTN:-false}"
-
-# Optional: pin specific compute nodes (comma-separated, must match PREFILL_NODES+DECODE_NODES).
-# export NODE_LIST="mia1-p01-g10,mia1-p01-g13"
-
-# RDMA tuning for mia1* MI355X nodes (mirrors launch_mi355x-amds.sh multinode defaults).
+export PREFILL_TP="${PREFILL_TP:-8}"
+export DECODE_TP="${DECODE_TP:-8}"
 export IBDEVICES="${IBDEVICES:-rdma0,rdma1,rdma2,rdma3,rdma4,rdma5,rdma6,rdma7}"
 export MORI_RDMA_TC="${MORI_RDMA_TC:-104}"
 
-# Call the CI-style recipe directly.
-bash "$GITHUB_WORKSPACE/benchmarks/multi_node/agentic/minimaxm3_fp4_mi355x_vllm-disagg.sh"
+apply_topology() {
+    local topo="$1"
+    case "$topo" in
+        tep-dense)
+            export PREFILL_NODES=1 DECODE_NODES=1
+            export PREFILL_NUM_WORKERS=1 DECODE_NUM_WORKERS=1
+            export PREFILL_EP=1 DECODE_EP=1
+            export PREFILL_DP_ATTN=false DECODE_DP_ATTN=false
+            TOPO_CONC="1 2 3 4 5 6 7 8 9 10 12 14 16"
+            TOPO_NODES=2
+            ;;
+        dep8-dense)
+            export PREFILL_NODES=1 DECODE_NODES=1
+            export PREFILL_NUM_WORKERS=1 DECODE_NUM_WORKERS=1
+            export PREFILL_EP=8 DECODE_EP=8
+            export PREFILL_DP_ATTN=false DECODE_DP_ATTN=false
+            TOPO_CONC="1 2 3 4 5 6 7 8 9 10 12 14 16"
+            TOPO_NODES=2
+            ;;
+        tep)
+            export PREFILL_NODES=1 DECODE_NODES=1
+            export PREFILL_NUM_WORKERS=1 DECODE_NUM_WORKERS=1
+            export PREFILL_EP=1 DECODE_EP=1
+            export PREFILL_DP_ATTN=false DECODE_DP_ATTN=false
+            TOPO_CONC="1 2 4 8 10 12 14 16 18 20 22 24 26 28 32"
+            TOPO_NODES=2
+            ;;
+        dep8)
+            export PREFILL_NODES=1 DECODE_NODES=1
+            export PREFILL_NUM_WORKERS=1 DECODE_NUM_WORKERS=1
+            export PREFILL_EP=8 DECODE_EP=8
+            export PREFILL_DP_ATTN=false DECODE_DP_ATTN=false
+            TOPO_CONC="2 4 8 10 12 14 16 18 20 22 24 26 28 32"
+            TOPO_NODES=2
+            ;;
+        dep8-dp)
+            export PREFILL_NODES=1 DECODE_NODES=1
+            export PREFILL_NUM_WORKERS=1 DECODE_NUM_WORKERS=1
+            export PREFILL_EP=8 DECODE_EP=8
+            export PREFILL_DP_ATTN=true DECODE_DP_ATTN=true
+            TOPO_CONC="16 24 28 32 36 40 44 48 52 56 60 64 72 80"
+            TOPO_NODES=2
+            ;;
+        2p-tep)
+            export PREFILL_NODES=2 DECODE_NODES=1
+            export PREFILL_NUM_WORKERS=2 DECODE_NUM_WORKERS=1
+            export PREFILL_EP=1 DECODE_EP=1
+            export PREFILL_DP_ATTN=false DECODE_DP_ATTN=false
+            TOPO_CONC="128 256 512"
+            TOPO_NODES=3
+            ;;
+        2p-dep8)
+            export PREFILL_NODES=2 DECODE_NODES=1
+            export PREFILL_NUM_WORKERS=2 DECODE_NUM_WORKERS=1
+            export PREFILL_EP=8 DECODE_EP=8
+            export PREFILL_DP_ATTN=false DECODE_DP_ATTN=false
+            TOPO_CONC="128 256 512"
+            TOPO_NODES=3
+            ;;
+        2p-dep8-dp)
+            export PREFILL_NODES=2 DECODE_NODES=1
+            export PREFILL_NUM_WORKERS=2 DECODE_NUM_WORKERS=1
+            export PREFILL_EP=8 DECODE_EP=8
+            export PREFILL_DP_ATTN=true DECODE_DP_ATTN=true
+            TOPO_CONC="128 256 512"
+            TOPO_NODES=3
+            ;;
+        *)
+            echo "Error: unknown TOPOLOGY='$topo'" >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+}
+
+resolve_conc() {
+    local topo="$1"
+    if [[ -n "${CONC:-}" ]]; then
+        echo "$CONC"
+        return
+    fi
+    if [[ "${SMOKE:-0}" == "1" ]]; then
+        case "$topo" in
+            2p-*) echo "128" ;;
+            dep8) echo "2" ;;
+            dep8-dp) echo "16" ;;
+            *) echo "1" ;;
+        esac
+        return
+    fi
+    echo "$TOPO_CONC"
+}
+
+run_topology() {
+    local topo="$1"
+    apply_topology "$topo"
+    local conc
+    conc=$(resolve_conc "$topo")
+    export CONC_LIST="$conc"
+    export RESULT_FILENAME="${RESULT_FILENAME_BASE:-$RUNNER_NAME}-${topo}"
+
+    echo "══════════════════════════════════════════════════════════════"
+    echo "TOPOLOGY=$topo  nodes=${TOPO_NODES}  conc=[$conc]"
+    echo "  PREFILL: ${PREFILL_NUM_WORKERS}xTP${PREFILL_TP} EP${PREFILL_EP} dp=${PREFILL_DP_ATTN}"
+    echo "  DECODE:  ${DECODE_NUM_WORKERS}xTP${DECODE_TP} EP${DECODE_EP} dp=${DECODE_DP_ATTN}"
+    echo "  RESULT_FILENAME=$RESULT_FILENAME"
+    if [[ -n "${SLURM_REUSE_JOBID:-}" ]]; then
+        echo "  SLURM_REUSE_JOBID=$SLURM_REUSE_JOBID (needs >=${TOPO_NODES} nodes in allocation)"
+    fi
+    echo "══════════════════════════════════════════════════════════════"
+
+    if [[ "${DRY_RUN:-0}" == "1" ]]; then
+        echo "[DRY_RUN] skip submit"
+        return 0
+    fi
+
+    bash "$RECIPE"
+}
+
+TOPOLOGY="${TOPOLOGY:-tep-dense}"
+
+if [[ "$TOPOLOGY" == "all" ]]; then
+    echo "Running all ${#ALL_TOPOLOGIES[@]} topologies from amd-master.yaml search-space"
+    if [[ "${SMOKE:-0}" != "1" && -z "${CONC:-}" ]]; then
+        echo "Note: full conc sweeps — this will take a long time. Use SMOKE=1 for one conc per topology." >&2
+    fi
+    for topo in "${ALL_TOPOLOGIES[@]}"; do
+        run_topology "$topo"
+        echo ""
+    done
+else
+    run_topology "$TOPOLOGY"
+fi
